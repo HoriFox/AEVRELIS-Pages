@@ -7,8 +7,29 @@ function status(id,message,kind=''){$(id).textContent=message;$(id).className=ki
 function safeLink(a,url){a.classList.add('hidden');a.removeAttribute('href');if(!url)return;try{const u=new URL(url);if(u.origin!=='https://github.com'||!u.pathname.startsWith('/'+repo+'/releases/'))return;a.href=u.href;a.classList.remove('hidden');}catch{}}
 function resetVersion(){const v=$('version');v.replaceChildren(new Option('Подключитесь к GitHub',''));v.disabled=true;$('notes').textContent='Выберите версию.';$('releaseinfo').textContent='';for(const id of ['download','source','sums'])safeLink($(id),null);}
 function disconnect(){++epoch;token='';releases=[];$('token').value='';$('connect').disabled=false;$('disconnect').disabled=true;resetVersion();status('connection','Не подключено');}
-async function request(path,secret){const r=await fetch(api+path,{headers:{Authorization:'Bearer '+secret,Accept:'application/vnd.github+json'},cache:'no-store',credentials:'omit',redirect:'error'});if(!r.ok)throw Error('GitHub HTTP '+r.status);return r.json();}
-$('connect').onclick=async()=>{const secret=$('token').value.trim();if(!secret){status('connection','Введите токен GitHub.','error');return;}const generation=++epoch;token=secret;$('token').value='';$('connect').disabled=true;$('disconnect').disabled=false;resetVersion();status('connection','Получение списка версий…');try{let all=[];for(let page=1;page<=10;page++){const batch=await request('/releases?per_page=100&page='+page,secret);if(generation!==epoch)return;if(!Array.isArray(batch))throw Error('Некорректный ответ GitHub');all.push(...batch);if(batch.length<100)break;}releases=all.filter(r=>!r.draft&&/^v\d+\.\d+\.\d+$/.test(r.tag_name)).sort((a,b)=>{const x=a.tag_name.slice(1).split('.').map(Number),y=b.tag_name.slice(1).split('.').map(Number);return y[0]-x[0]||y[1]-x[1]||y[2]-x[2];});const v=$('version');v.replaceChildren(...releases.map(r=>new Option(r.tag_name+(r.prerelease?' (предварительная)':''),String(r.id))));v.disabled=!releases.length;status('connection','Подключено. Версий: '+releases.length,'ok');showRelease();}catch(e){if(generation!==epoch)return;disconnect();status('connection',e.message+' — проверьте доступ токена к репозиторию.','error');}};
+async function request(path,secret){
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),15000);
+ try{
+  let r;
+  try{r=await fetch(api+path,{headers:{Authorization:'Bearer '+secret,Accept:'application/vnd.github+json'},cache:'no-store',credentials:'omit',redirect:'error',signal:controller.signal});}
+  catch(e){
+   if(controller.signal.aborted)throw Error('Превышено время ожидания GitHub (15 секунд). Проверьте соединение и повторите попытку.');
+   throw Error('Не удалось установить соединение с API GitHub. HTTP-ответ не получен; токен не проверен. Возможны ошибка TLS-сертификата, DNS, VPN, прокси или блокировка запроса браузером. Откройте https://api.github.com/ в новой вкладке. Не обходите предупреждение о сертификате.');
+  }
+  if(!r.ok){
+   const code=r.status;
+   if(code===401)throw Error('HTTP 401: токен недействителен, просрочен или отозван.');
+   if(code===429||(code===403&&r.headers.get('x-ratelimit-remaining')==='0'))throw Error('HTTP '+code+': превышен лимит запросов GitHub. Повторите попытку позднее.');
+   if(code===403)throw Error('HTTP 403: GitHub запретил запрос. Проверьте разрешение Contents: Read-only, ограничения аккаунта и лимиты API.');
+   if(code===404)throw Error('HTTP 404: репозиторий не найден или недоступен этому токену. Проверьте выбор приватного репозитория AEVRELIS-Horarium-Urbium.');
+   if(code>=500)throw Error('HTTP '+code+': временная ошибка сервера GitHub. Повторите попытку позднее.');
+   throw Error('GitHub вернул HTTP '+code+'.');
+  }
+  try{return await r.json();}catch(e){if(controller.signal.aborted)throw Error('Превышено время получения ответа GitHub.');throw Error('GitHub вернул некорректный или неполный JSON.');}
+ }finally{clearTimeout(timeout);}
+}
+$('connect').onclick=async()=>{const secret=$('token').value.trim();if(!secret){status('connection','Введите токен GitHub.','error');return;}const generation=++epoch;token=secret;$('token').value='';$('connect').disabled=true;$('disconnect').disabled=false;resetVersion();status('connection','Получение списка версий…');try{let all=[];for(let page=1;page<=10;page++){const batch=await request('/releases?per_page=100&page='+page,secret);if(generation!==epoch)return;if(!Array.isArray(batch))throw Error('Некорректный ответ GitHub');all.push(...batch);if(batch.length<100)break;}releases=all.filter(r=>!r.draft&&/^v\d+\.\d+\.\d+$/.test(r.tag_name)).sort((a,b)=>{const x=a.tag_name.slice(1).split('.').map(Number),y=b.tag_name.slice(1).split('.').map(Number);return y[0]-x[0]||y[1]-x[1]||y[2]-x[2];});const v=$('version');v.replaceChildren(...releases.map(r=>new Option(r.tag_name+(r.prerelease?' (предварительная)':''),String(r.id))));v.disabled=!releases.length;status('connection','Подключено. Версий: '+releases.length,'ok');showRelease();}catch(e){if(generation!==epoch)return;disconnect();status('connection',e.message,'error');}};
 $('disconnect').onclick=disconnect;
 function showRelease(){const r=releases.find(r=>String(r.id)===$('version').value);if(!r)return;const version=r.tag_name.slice(1);$('notes').textContent=r.body||'Описание отсутствует.';$('releaseinfo').textContent=r.published_at?'Опубликовано: '+new Date(r.published_at).toLocaleString('ru-RU'):'';const asset=name=>(r.assets||[]).find(a=>a.name===name)?.browser_download_url;safeLink($('download'),asset('AEVRELIS-'+version+'-esp32c3.zip'));safeLink($('source'),asset('AEVRELIS-'+version+'-source.zip'));safeLink($('sums'),asset('SHA256SUMS'));status('verification','');}
 $('version').onchange=showRelease;
